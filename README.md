@@ -11,6 +11,8 @@ A KIM-1 simulator in Python, built on the [jennings](https://pypi.org/project/je
 - `kimulator.iec`: the bus and `Drive`, a 1541/SD2IEC style drive with CBM DOS
   channels, directory, status, and JiffyDOS (LPC and AVR timings), checked
   against line timing in microseconds.
+- `kimulator.tty`: `Board`, a KIM-1 with its TTY lines modelled bit by bit in CPU
+  cycles, and `Listing`, the ROM monitor's L command timed from its listing.
 - `kimulator.host`: a scripted host-side bus master (standard and JiffyDOS),
   a reference for the drive model.
 
