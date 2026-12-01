@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kimulator"
+version = "0.1.0"
+description = "KIM-1 simulator with a Commodore serial bus (IEC) drive model, SD2IEC and JiffyDOS aware"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{ name = "anarkiwi" }]
+keywords = ["kim-1", "6502", "iec", "1541", "sd2iec", "jiffydos", "simulator", "retrocomputing"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Emulators",
+]
+dependencies = ["jennings>=0.24.0"]
+
+[project.urls]
+Homepage = "https://github.com/anarkiwi/kimulator"
+Issues = "https://github.com/anarkiwi/kimulator/issues"
+
+[project.optional-dependencies]
+dev = ["black", "pylint", "pytest", "pytest-cov", "pytest-xdist"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+addopts = "-n auto --cov=kimulator --cov-report=term-missing --cov-fail-under=85"
+testpaths = ["tests"]
+
+[tool.black]
+line-length = 88
+target-version = ["py312"]
+
+[tool.pylint.main]
+source-roots = ["src"]
+
+[tool.pylint.format]
+max-line-length = 88
+
+[tool.pylint."messages control"]
+disable = ["consider-using-f-string"]
+
+[tool.pylint.basic]
+no-docstring-rgx = "^(test_|_)"
