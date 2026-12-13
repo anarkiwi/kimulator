@@ -121,6 +121,7 @@ def status_line(code, msg, a=0, b=0):
 
 
 OK = status_line(0, b" OK")
+POWER_ON = status_line(73, b"KIMDOS SIM")
 
 
 def match(pattern, name):
@@ -162,11 +163,13 @@ def open_mode(name, ch):
 
 
 class Bus:
-    """Wired-AND serial bus with a timed history of host outputs."""
+    """Wired-AND serial bus with a timed history of host outputs and a
+    host-driven RESET line."""
 
     def __init__(self, drives=(), host=ALL):
         self.drives = []
         self.host = host
+        self.reset_asserted = False
         self.times = [-NEVER]
         self.states = [host]
         self.gen = 0
@@ -176,8 +179,20 @@ class Bus:
     def attach(self, drive):
         """Connect a drive to the bus."""
         drive.bus = self
+        drive.held = self.reset_asserted
         self.drives.append(drive)
         return drive
+
+    def set_reset(self, asserted, t):
+        """Assert or release the RESET line at time t. Drives reset when it
+        is asserted and stay held, deaf with their lines released, until it
+        is released."""
+        if asserted == self.reset_asserted:
+            return
+        self.sync(t)
+        self.reset_asserted = asserted
+        for d in self.drives:
+            d.hold(asserted, t)
 
     def sync(self, t):
         """Advance every drive to time t."""
@@ -216,7 +231,7 @@ class Bus:
         self.states.append(mask)
         if len(self.times) > 4096:
             lo = min(
-                (min(d.now - d.latency, d.keep) for d in self.drives if d.present),
+                (min(d.now - d.latency, d.keep) for d in self.drives if d.running),
                 default=t,
             )
             i = bisect_right(self.times, lo) - 1
@@ -249,7 +264,8 @@ class Drive:  # pylint: disable=too-many-instance-attributes
     address). The drive reacts to host line changes `latency` us late.
     jiffy is the JiffyDOS timing (None for a drive without it); in Jiffy
     transfers the host must sample and drive the bus at least `margin` us
-    away from the drive's own edges and sample points.
+    away from the drive's own edges and sample points. Powered off
+    (``power``) or held in reset (``hold``), it ignores the bus.
     """
 
     def __init__(
@@ -282,7 +298,9 @@ class Drive:  # pylint: disable=too-many-instance-attributes
         self.deaf = 0
         self.jpend = None
         self.errors = []
-        self.status = status_line(73, b"KIMDOS SIM")
+        self.status = POWER_ON
+        self.powered = True
+        self.held = False
         self.bus = None
         self.out = ALL
         self.now = 0
@@ -297,9 +315,57 @@ class Drive:  # pylint: disable=too-many-instance-attributes
         self.cmd = bytearray()
         self.tail_eoi = None
 
+    @property
+    def running(self):
+        """Whether the drive is present, powered and not held in reset."""
+        return self.present and self.powered and not self.held
+
+    def reset(self, t):
+        """Reset at time t: abandon any session, release every line, drop
+        open channels (data written to an unclosed file is lost) and report
+        the power-on status. Stored files are kept."""
+        if self.bus is not None:
+            self.advance(t)
+        if self.gen is not None:
+            self.gen.close()
+        self.gen, self.wait, self.in_atn = None, IDLE, False
+        self.listen = self.talk = self.jact = self.jload = False
+        self.sa = self.jpend = self.reads = self.tail_eoi = None
+        self.keep, self.deaf = NEVER, 0
+        self.chans = {}
+        self.name, self.cmd = bytearray(), bytearray()
+        self.status = POWER_ON
+        self.now = max(self.now, t)
+        self._seen = -1
+        self.out = ALL
+        if self.bus is not None:
+            self.bus.gen += 1
+
+    def hold(self, asserted, t):
+        """Drive the RESET input at time t: asserting resets the drive and
+        holds it deaf with its lines released; releasing lets it run."""
+        if asserted:
+            self.reset(t)
+        else:
+            self.now = max(self.now, t)
+            self._seen = -1
+        self.held = asserted
+
+    def power(self, on, t):
+        """Switch the supply at time t. Off releases every line and leaves
+        the drive deaf to the bus; switching on resets it."""
+        if on == self.powered:
+            return
+        if on:
+            self.powered = True
+            self.reset(t)
+        else:
+            self.reset(t)
+            self.powered = False
+
     def advance(self, t):
         """Run the drive state machine up to time t."""
-        if not self.present or t < self.now:
+        if not self.running or t < self.now:
             return
         bus = self.bus
         while True:

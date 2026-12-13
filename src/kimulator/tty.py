@@ -190,8 +190,7 @@ def delay_cycles(count):
 
 def half_cycles(count):
     """JSR DEHALF with CNTH30 zero: LSR A, LSR TIMH, BCC DE2, then DELAY's loop."""
-    passes = (count >> 1) + 1
-    return JSR + 12 + 2 + 6 + 3 + 14 * passes + (6 - 1) - 1 + RTS
+    return delay_cycles(count >> 1) + 2 + 6 + 3
 
 
 def pack_cycles(char):

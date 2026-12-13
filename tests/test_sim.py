@@ -200,6 +200,18 @@ def test_violations():
     assert any("frame ack timeout" in e for e in d.errors)
 
 
+def at_last_byte():
+    """Read HI up to its last byte and signal ready for it."""
+    d, h = rig()
+    h.open(8, 0, b"HI")
+    h.talk(8, 0x60)
+    for _ in range(3):
+        h.recv()
+    h.wait(lambda v: v & CLK, 1000)
+    h.set(release=DATA)
+    return d, h
+
+
 def test_data_change_during_valid_and_short_eoi_ack():
     d, h = rig()
     h.listen(8, 0x6F)
@@ -213,13 +225,7 @@ def test_data_change_during_valid_and_short_eoi_ack():
     h.delay(10)
     h.set(assert_=CLK)
     assert any("DATA changed" in e for e in d.errors)
-    d, h = rig()
-    h.open(8, 0, b"HI")
-    h.talk(8, 0x60)
-    for _ in range(3):
-        h.recv()
-    h.wait(lambda v: v & CLK, 1000)
-    h.set(release=DATA)
+    d, h = at_last_byte()
     h.delay(210)
     h.set(assert_=DATA)
     h.delay(10)
@@ -230,13 +236,7 @@ def test_data_change_during_valid_and_short_eoi_ack():
 
 
 def test_eoi_ack_timeout():
-    d, h = rig()
-    h.open(8, 0, b"HI")
-    h.talk(8, 0x60)
-    for _ in range(3):
-        h.recv()
-    h.wait(lambda v: v & CLK, 1000)
-    h.set(release=DATA)
+    d, h = at_last_byte()
     h.delay(3000)
     h.bus.sync(h.t)
     assert any("EOI ack timeout" in e for e in d.errors)
