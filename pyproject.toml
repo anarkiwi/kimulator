@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kimulator"
-version = "0.2.0"
+version = "0.3.0"
 description = "KIM-1 simulator with a Commodore serial bus (IEC) drive model, SD2IEC and JiffyDOS aware"
 readme = "README.md"
 license = "Apache-2.0"
