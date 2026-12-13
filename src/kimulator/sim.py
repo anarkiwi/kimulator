@@ -1,7 +1,8 @@
 """KIM-1 machine: jennings 6502 with monitor traps and a serial bus user port.
 
-User port wiring: PA3/PA4/PA5 drive ATN/CLK/DATA through inverting open
-collector buffers (pin high asserts the line); PA6/PA7 read CLK/DATA.
+Default user port wiring (``Wiring``): PA3/PA4/PA5 drive ATN/CLK/DATA through
+inverting open collector buffers (pin high asserts the line); PA6/PA7 read
+CLK/DATA. Pass another wiring to model a different adapter.
 """
 
 from collections import defaultdict, deque
@@ -10,7 +11,7 @@ from typing import NamedTuple
 from jennings.devices.mpu6502 import MPU
 from jennings.memory import ObservableMemory
 
-from .iec import ALL, Bus, Drive
+from .iec import ALL, CLK, DATA, Bus, Drive
 
 GETCH, OUTCH, CRLF, PRTBYT, START = 0x1E5A, 0x1EA0, 0x1E2F, 0x1E3B, 0x1C4F
 SENTINEL = 0xFFF0
@@ -19,6 +20,10 @@ ROM = range(0x1800, 0x2000)
 CHAR_CYCLES = 8300
 ACCESS_CYCLE = 3
 CYCLES, INPUT, MONITOR, RETURN, ROM_CALL = "cycles", "input", "monitor", "return", "rom"
+NMI, RESET = "nmi", "reset"
+NMI_ENTRY, RST_ENTRY = 0x1C1C, 0x1C22
+INTERRUPT_CYCLES = 7
+FLAG_B, FLAG_U, FLAG_I = 0x10, 0x20, 0x04
 
 
 def push_word(mpu, value):
@@ -66,15 +71,34 @@ class Memory(ObservableMemory):
         self._subject[address] = value
 
 
+class Wiring:
+    """Port A to bus adapter; this default is the 7406 one described above.
+
+    pins: port A levels from ``Port.pins`` (bit n is PAn). lines, and what
+    ``host`` returns: ATN|CLK|DATA masks, set = released. Subclass and
+    override both methods to model another adapter.
+    """
+
+    def host(self, pins):
+        """Released-line mask driven onto the bus for port A pin levels."""
+        return (~pins >> 3) & ALL
+
+    def read(self, pins, lines):
+        """Byte a port A read returns for pin levels and bus line state."""
+        return pins & 0x3F | (lines & (CLK | DATA)) << 5
+
+
 class Port:
     """6530 at $1700: port A on the serial bus, port B and interval timer.
 
     Timer writes at offsets 4-15 select divider 1/8/64/1024 by the low two
-    address bits; odd reads give the underflow flag in bit 7.
+    address bits; odd reads give the underflow flag in bit 7. ``wiring``
+    connects port A to the bus (default ``Wiring()``).
     """
 
-    def __init__(self, bus, mpu=None):
+    def __init__(self, bus, mpu=None, wiring=None):
         self.bus, self.mpu = bus, mpu
+        self.wiring = Wiring() if wiring is None else wiring
         self.reg = [0, 0, 0, 0]
         self.timer = (0, 0, 0)
 
@@ -88,15 +112,23 @@ class Port:
         return (out & ddr | ~ddr) & 0xFF
 
     def host_mask(self):
-        """Released-line mask driven onto the bus by PA3-PA5."""
-        return (~self.pins(self.reg[0], self.reg[1]) >> 3) & ALL
+        """Released-line mask driven onto the bus by port A through the wiring."""
+        return self.wiring.host(self.pins(self.reg[0], self.reg[1])) & ALL
+
+    def reset(self, t):
+        """RES at time t: data and direction registers clear, so every pin is
+        a pulled up input, and the timer restarts as at power on (expired,
+        counting down each cycle)."""
+        self.reg = [0, 0, 0, 0]
+        self.timer = (t, 0, 0)
+        self.bus.set_host(self.host_mask(), t)
 
     def read(self, address):
         """Memory read hook."""
         r = address & 0x3F
         if r == 0:
             lines = self.bus.lines(self.now())
-            return self.pins(self.reg[0], self.reg[1]) & 0x3F | (lines & 6) << 5
+            return self.wiring.read(self.pins(self.reg[0], self.reg[1]), lines) & 0xFF
         if r == 2:
             return self.pins(self.reg[2], self.reg[3])
         if r < 4:
@@ -141,10 +173,17 @@ class Kim:  # pylint: disable=too-many-instance-attributes
 
     drives: a Drive, a list of drives, or None for one default drive.
     ram: optional (start, end) inclusive ranges accepting writes; others are ROM.
+    wiring: the port A to bus adapter (see ``Wiring``); None for the 7406 one.
     """
 
     def __init__(
-        self, image=b"", org=0x0200, drives=None, ram=None, char_cycles=CHAR_CYCLES
+        self,
+        image=b"",
+        org=0x0200,
+        drives=None,
+        ram=None,
+        char_cycles=CHAR_CYCLES,
+        wiring=None,
     ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self.mem = Memory()
         self.mpu = MPU(memory=self.mem, pc=org)
@@ -152,7 +191,9 @@ class Kim:  # pylint: disable=too-many-instance-attributes
             drives = [Drive()]
         elif isinstance(drives, Drive):
             drives = [drives]
-        self.port = Port(Bus(drives, host=0), self.mpu)
+        wiring = Wiring() if wiring is None else wiring
+        bus = Bus(drives, host=wiring.host(Port.pins(0, 0)) & ALL)
+        self.port = Port(bus, self.mpu, wiring)
         self.bus = self.port.bus
         self.mem.subscribe_to_read(IO, self.port.read)
         self.mem.subscribe_to_write(IO, self.port.write)
@@ -176,6 +217,8 @@ class Kim:  # pylint: disable=too-many-instance-attributes
                 CRLF: self._crlf,
                 PRTBYT: self._prtbyt,
                 START: lambda: MONITOR,
+                NMI_ENTRY: lambda: NMI,
+                RST_ENTRY: lambda: RESET,
                 SENTINEL: lambda: RETURN,
             }
         )
@@ -238,30 +281,80 @@ class Kim:  # pylint: disable=too-many-instance-attributes
         self.out += b"%02X" % self.mpu.a
         return self._rts(2)
 
-    def run(self, max_cycles=10_000_000):
-        """Execute until a trap stops the machine or max_cycles elapse."""
+    def reset(self):
+        """Pulse RST now; the next ``run`` stops at once with reason RESET.
+
+        The 6530 resets this cycle (default wiring: ATN, CLK, DATA asserted).
+        The 6502 takes 7 cycles: SP drops by 3, I sets, A/X/Y and other flags
+        (D too, as on NMOS) stay; PC is $FFFC=$1FFC's monitor entry RST_ENTRY.
+        """
+        m = self.mpu
+        self.port.reset(m.processorCycles)
+        m.sp = (m.sp - 3) & 0xFF
+        m.p |= FLAG_I
+        m.pc = RST_ENTRY
+        m.processorCycles += INTERRUPT_CYCLES
+
+    def nmi(self):
+        """Take an NMI now; the next ``run`` stops at once with reason NMI.
+
+        Pushes PC and P (B clear), sets I and takes $FFFA=$1FFA's monitor entry
+        NMI_ENTRY in 7 cycles. To handle it, set ``mpu.pc`` to a handler and
+        run on: its RTI resumes the interrupted code, a ``call`` included.
+        """
+        m = self.mpu
+        push_word(m, m.pc)
+        m.memory[0x100 + m.sp] = m.p & ~FLAG_B | FLAG_U
+        m.sp = (m.sp - 1) & 0xFF
+        m.p |= FLAG_I
+        m.pc = NMI_ENTRY
+        m.processorCycles += INTERRUPT_CYCLES
+
+    def _steps(self, end):
         mpu, traps = self.mpu, self.traps
         step, get = mpu.step, traps.get
-        end = mpu.processorCycles + max_cycles
-        reason = CYCLES
         while mpu.processorCycles < end:
             h = get(mpu.pc)
             if h is None:
                 step()
             elif r := h():
-                reason = r
-                break
+                return r
+        return None
+
+    def run(self, max_cycles=10_000_000, nmi_at=None, reset_at=None):
+        """Execute until a trap stops the machine or max_cycles elapse.
+
+        nmi_at, reset_at: absolute cycles (as ``cycles``) to raise an NMI or
+        pulse RST, taken at the first instruction boundary at or after each
+        and before max_cycles elapse.
+        """
+        mpu = self.mpu
+        end = mpu.processorCycles + max_cycles
+        events = sorted(
+            (t, f)
+            for t, f in ((nmi_at, self.nmi), (reset_at, self.reset))
+            if t is not None
+        )
+        reason = None
+        while reason is None and mpu.processorCycles < end:
+            if events and events[0][0] <= mpu.processorCycles:
+                events.pop(0)[1]()
+                continue
+            reason = self._steps(min(end, events[0][0]) if events else end)
         self.bus.sync(mpu.processorCycles)
-        return reason
+        return reason or CYCLES
 
     def call(
-        self, address, a=0, x=0, y=0, carry=False, max_cycles=10_000_000
+        self, address, a=0, x=0, y=0, carry=False, max_cycles=10_000_000, **events
     ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
-        """JSR to address and run until it returns; return CallResult."""
+        """JSR to address and run until it returns; return CallResult.
+
+        events: nmi_at and reset_at, passed to ``run``.
+        """
         m = self.mpu
         push_word(m, SENTINEL - 1)
         m.pc, m.a, m.x, m.y = address, a, x, y
         m.p = m.p & 0xFE | int(carry)
         c0 = m.processorCycles
-        reason = self.run(max_cycles)
+        reason = self.run(max_cycles, **events)
         return CallResult(reason, m.a, m.x, m.y, m.p, m.processorCycles - c0)
