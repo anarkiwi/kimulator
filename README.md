@@ -14,8 +14,12 @@ A KIM-1 simulator in Python, built on the [jennings](https://pypi.org/project/je
   1541/SD2IEC style drive with CBM DOS channels, directory, status, JiffyDOS
   (LPC and AVR timings), `reset()` and `power()`, checked against line timing
   in microseconds.
-- `kimulator.tty`: `Board`, a KIM-1 with its TTY lines modelled bit by bit in CPU
-  cycles, and `Listing`, the ROM monitor's L command timed from its listing.
+- `kimulator.tty`: `Tty`, the TTY lines modelled bit by bit in CPU cycles with
+  the KIM-1's hardware echo; `Board`, a KIM-1 with only those lines; and
+  `Listing`, the ROM monitor's L command timed from its listing.
+- `kimulator.link`: `SimLink`, the host's end of a `Kim(tty=...)`: bit-level
+  serial and the serial bus drives in one simulated time, behind the
+  `send`/`recv` interface of kimtape's `fastlink.Link`.
 - `kimulator.host`: a scripted host-side bus master (standard and JiffyDOS),
   a reference for the drive model.
 
@@ -30,6 +34,18 @@ print(kim.output, kim.cycles)
 
 kim.reset()
 assert kim.run() == RESET
+```
+
+A KIM-1 with both the serial bus and bit-level TTY lines, driven from the host
+side:
+
+```python
+from kimulator.link import SimLink, attach
+
+kim = Kim(program, org=0x2000, drives=Drive(), tty=attach(38400, stop=2))
+link = SimLink(kim)              # runs the 6502 while the host waits
+link.send(b"request")            # True once the echo has come back
+reply = link.recv(16, timeout=0.5)   # simulated seconds
 ```
 
 ## Install

@@ -2,7 +2,8 @@
 
 TTY input is 6530 port A bit 7 and output port B bit 0, both idle high.  The
 output is the AND of port B bit 0 and the input, which is the KIM-1's echo.
-``Listing`` models the ROM monitor's L command from its published listing.
+``Tty`` holds the lines, for ``Board`` here or for ``sim.Kim``; ``Listing``
+models the ROM monitor's L command from its published listing.
 """
 
 import bisect
@@ -49,54 +50,36 @@ class Uart:  # pylint: disable=too-few-public-methods
         self.busy = when
 
 
-class Memory:
-    """64K with the 6530 TTY port bits mapped and writes outside RAM dropped."""
+class Tty:
+    """The KIM-1's TTY lines, the host's ends included.
 
-    def __init__(self, board, ram):
-        self.board, self.data = board, bytearray(0x10000)
-        self.ram, self.written = bytearray(0x10000), set()
-        for lo, hi in ram:
-            self.ram[lo : hi + 1] = b"\1" * (hi + 1 - lo)
+    ``uart`` is the host's transmitter onto the board's input; ``pb0`` is port
+    B bit 0 as the board drives it; with ``echo`` the output line is their
+    AND, as on a KIM-1.  ``received`` decodes the output as a host UART would,
+    ``period`` cycles a bit.
+    """
 
-    def __getitem__(self, addr):
-        if addr == SAD:
-            return self.board.uart.line.at(self.board.now()) << 7
-        return self.data[addr]
-
-    def __setitem__(self, addr, value):
-        if addr == SBD:
-            self.board.pb0.set(self.board.now(), value & 1)
-            self.data[addr] = value
-        elif self.ram[addr]:
-            self.data[addr] = value
-            self.written.add(addr)
-
-
-class Board:
-    """A KIM-1 whose host side sends and decodes at ``period`` cycles a bit."""
-
-    def __init__(  # pylint: disable=too-many-arguments
-        self,
-        period,
-        stop=1,
-        echo=True,
-        ram=((0x0000, 0x13FF), (0x1780, 0x17FF)),
-        gap=lambda: 0,
-    ):
+    def __init__(self, period, stop=1, echo=True, gap=lambda: 0):
         self.uart, self.echo = Uart(period, stop, gap), echo
         self.pb0 = Line()
-        self.mem = Memory(self, ram)
-        self.mem.data[SBD] = 0x07  # as the monitor's INIT1 leaves it
-        self.mpu = MPU(memory=self.mem)
         self.cursor = 0.0
 
-    def now(self):
-        """Cycle of the I/O access in the instruction being executed."""
-        return self.mpu.processorCycles + ACCESS
+    @property
+    def period(self):
+        """Cycles a bit, both ways."""
+        return self.uart.period
 
-    def load(self, addr, data):
-        """Write memory directly."""
-        self.mem.data[addr : addr + len(data)] = data
+    def set_rate(self, period, stop=1):
+        """Change the host's bit time and stop bits, both ways."""
+        self.uart.period, self.uart.stop = period, stop
+
+    def level(self, when):
+        """Level of the board's TTY input."""
+        return self.uart.line.at(when)
+
+    def drive(self, when, value):
+        """The board wrote port B with value at when."""
+        self.pb0.set(when, value & 1)
 
     def out(self, when):
         """Level of the TTY output line."""
@@ -119,17 +102,83 @@ class Board:
             level = new
         return None
 
-    def received(self):
-        """Bytes the host has decoded from the output, with their end times."""
-        period, until = self.uart.period, self.mpu.processorCycles
+    def received(self, now):
+        """Bytes the host has decoded by cycle now, with their end times."""
+        period = self.period
         got = []
         while True:
-            edge = self._fall(until - 10 * period)
+            edge = self._fall(now - 10 * period)
             if edge is None:
                 return got
             bits = [self.out(edge + (i + 1.5) * period) for i in range(8)]
             self.cursor = edge + 9.5 * period
             got.append((sum(b << i for i, b in enumerate(bits)), self.cursor))
+
+
+class Memory:
+    """64K with the 6530 TTY port bits mapped and writes outside RAM dropped."""
+
+    def __init__(self, board, ram):
+        self.board, self.data = board, bytearray(0x10000)
+        self.ram, self.written = bytearray(0x10000), set()
+        for lo, hi in ram:
+            self.ram[lo : hi + 1] = b"\1" * (hi + 1 - lo)
+
+    def __getitem__(self, addr):
+        if addr == SAD:
+            return self.board.tty.level(self.board.now()) << 7
+        return self.data[addr]
+
+    def __setitem__(self, addr, value):
+        if addr == SBD:
+            self.board.tty.drive(self.board.now(), value)
+            self.data[addr] = value
+        elif self.ram[addr]:
+            self.data[addr] = value
+            self.written.add(addr)
+
+
+class Board:
+    """A KIM-1 whose host side sends and decodes at ``period`` cycles a bit."""
+
+    def __init__(  # pylint: disable=too-many-arguments
+        self,
+        period,
+        stop=1,
+        echo=True,
+        ram=((0x0000, 0x13FF), (0x1780, 0x17FF)),
+        gap=lambda: 0,
+    ):
+        self.tty = Tty(period, stop, echo, gap)
+        self.uart, self.pb0 = self.tty.uart, self.tty.pb0
+        self.mem = Memory(self, ram)
+        self.mem.data[SBD] = 0x07  # as the monitor's INIT1 leaves it
+        self.mpu = MPU(memory=self.mem)
+
+    @property
+    def echo(self):
+        """Whether the output line carries the input, as a KIM-1's does."""
+        return self.tty.echo
+
+    @echo.setter
+    def echo(self, value):
+        self.tty.echo = value
+
+    def now(self):
+        """Cycle of the I/O access in the instruction being executed."""
+        return self.mpu.processorCycles + ACCESS
+
+    def load(self, addr, data):
+        """Write memory directly."""
+        self.mem.data[addr : addr + len(data)] = data
+
+    def out(self, when):
+        """Level of the TTY output line."""
+        return self.tty.out(when)
+
+    def received(self):
+        """Bytes the host has decoded from the output, with their end times."""
+        return self.tty.received(self.mpu.processorCycles)
 
     def run(self, cycles, stops=()):
         """Execute for about this many cycles or until the PC is in stops."""

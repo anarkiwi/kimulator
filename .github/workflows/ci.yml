@@ -20,6 +20,7 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: black --check --diff src tests
       - run: pylint src/kimulator tests
+      - run: pysayme check
 
   test:
     runs-on: ubuntu-latest

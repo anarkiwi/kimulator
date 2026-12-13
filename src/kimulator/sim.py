@@ -2,7 +2,9 @@
 
 Default user port wiring (``Wiring``): PA3/PA4/PA5 drive ATN/CLK/DATA through
 inverting open collector buffers (pin high asserts the line); PA6/PA7 read
-CLK/DATA. Pass another wiring to model a different adapter.
+CLK/DATA. Pass another wiring to model a different adapter. Pass a
+``tty.Tty`` to model the TTY lines bit by bit as well (``link.SimLink`` is
+the host's end of them).
 """
 
 from collections import defaultdict, deque
@@ -14,6 +16,7 @@ from jennings.memory import ObservableMemory
 from .iec import ALL, CLK, DATA, Bus, Drive
 
 GETCH, OUTCH, CRLF, PRTBYT, START = 0x1E5A, 0x1EA0, 0x1E2F, 0x1E3B, 0x1C4F
+SAD, SBD = 0x1740, 0x1742
 SENTINEL = 0xFFF0
 IO = range(0x1700, 0x1740)
 ROM = range(0x1800, 0x2000)
@@ -174,6 +177,8 @@ class Kim:  # pylint: disable=too-many-instance-attributes
     drives: a Drive, a list of drives, or None for one default drive.
     ram: optional (start, end) inclusive ranges accepting writes; others are ROM.
     wiring: the port A to bus adapter (see ``Wiring``); None for the 7406 one.
+    tty: a ``tty.Tty`` on the 6530-002's TTY bits (PA7 in, PB0 out), timed in
+    cycles; the monitor's GETCH and OUTCH stay traps either way.
     """
 
     def __init__(
@@ -184,6 +189,7 @@ class Kim:  # pylint: disable=too-many-instance-attributes
         ram=None,
         char_cycles=CHAR_CYCLES,
         wiring=None,
+        tty=None,
     ):  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self.mem = Memory()
         self.mpu = MPU(memory=self.mem, pc=org)
@@ -197,6 +203,10 @@ class Kim:  # pylint: disable=too-many-instance-attributes
         self.bus = self.port.bus
         self.mem.subscribe_to_read(IO, self.port.read)
         self.mem.subscribe_to_write(IO, self.port.write)
+        self.tty = tty
+        if tty is not None:
+            self.mem.subscribe_to_read([SAD], self._tty_read)
+            self.mem.subscribe_to_write([SBD], self._tty_write)
         if ram is not None:
             ok = bytearray(0x10000)
             for lo, hi in ram:
@@ -223,6 +233,13 @@ class Kim:  # pylint: disable=too-many-instance-attributes
             }
         )
         self.write(org, image)
+
+    def _tty_read(self, address):
+        now = self.mpu.processorCycles + ACCESS_CYCLE
+        return self.read(address)[0] & 0x7F | self.tty.level(now) << 7
+
+    def _tty_write(self, _, value):
+        self.tty.drive(self.mpu.processorCycles + ACCESS_CYCLE, value)
 
     @property
     def drives(self):
