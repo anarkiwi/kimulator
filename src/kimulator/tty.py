@@ -10,6 +10,7 @@ import bisect
 import math
 
 from jennings.devices.mpu6502 import MPU
+from jennings.memory import ObservableMemory
 
 SAD, SBD, START = 0x1740, 0x1742, 0x1C4F
 ACCESS = 3  # absolute mode I/O lands on the last of the instruction's 4 cycles
@@ -115,27 +116,29 @@ class Tty:
             got.append((sum(b << i for i, b in enumerate(bits)), self.cursor))
 
 
-class Memory:
+class Memory(ObservableMemory):
     """64K with the 6530 TTY port bits mapped and writes outside RAM dropped."""
 
     def __init__(self, board, ram):
-        self.board, self.data = board, bytearray(0x10000)
+        super().__init__(bytearray(0x10000))
+        self.board, self.data = board, self._subject
         self.ram, self.written = bytearray(0x10000), set()
         for lo, hi in ram:
             self.ram[lo : hi + 1] = b"\1" * (hi + 1 - lo)
+        self.subscribe_to_read([SAD], self._sad)
+        self.subscribe_to_write(range(0x10000), self._store)
 
-    def __getitem__(self, addr):
-        if addr == SAD:
-            return self.board.tty.level(self.board.now()) << 7
-        return self.data[addr]
+    def _sad(self, _):
+        return self.board.tty.level(self.board.now()) << 7
 
-    def __setitem__(self, addr, value):
+    def _store(self, addr, value):
         if addr == SBD:
             self.board.tty.drive(self.board.now(), value)
-            self.data[addr] = value
-        elif self.ram[addr]:
-            self.data[addr] = value
+            return None
+        if self.ram[addr]:
             self.written.add(addr)
+            return None
+        return self.data[addr]
 
 
 class Board:
