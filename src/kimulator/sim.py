@@ -7,7 +7,7 @@ CLK/DATA. Pass another wiring to model a different adapter. Pass a
 the host's end of them).
 """
 
-from collections import defaultdict, deque
+from collections import deque
 from typing import NamedTuple
 
 from jennings.devices.mpu6502 import MPU
@@ -45,33 +45,12 @@ def pop_word(mpu):
 
 
 class Memory(ObservableMemory):
-    """ObservableMemory with a fast path for unobserved addresses."""
+    """64K of RAM in a bytearray the native core shares, so the CPU and
+    ``Kim.read``/``Kim.write`` see the same bytes and observers fire on the
+    CPU's accesses."""
 
     def __init__(self):
-        super().__init__()
-        self._read_subscribers = defaultdict(list)
-        self._write_subscribers = defaultdict(list)
-
-    def __getitem__(self, address):
-        cbs = self._read_subscribers.get(address)
-        if cbs:
-            result = None
-            for cb in cbs:
-                r = cb(address)
-                if r is not None:
-                    result = r
-            if result is not None:
-                return result
-        return self._subject[address]
-
-    def __setitem__(self, address, value):
-        cbs = self._write_subscribers.get(address)
-        if cbs:
-            for cb in cbs:
-                r = cb(address, value)
-                if r is not None:
-                    value = r
-        self._subject[address] = value
+        super().__init__(bytearray(0x10000))
 
 
 class Wiring:
