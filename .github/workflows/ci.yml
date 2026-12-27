@@ -24,6 +24,11 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: black --check --diff src tests
       - run: pylint src/kimulator tests
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pysayme
+          key: pysayme-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: pysayme-${{ runner.os }}-
       - run: pysayme check
 
   test:
@@ -38,7 +43,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
-      - run: pytest -q
+      - run: pytest -q -p no:pysayme
 
   package:
     runs-on: ubuntu-latest

@@ -52,6 +52,8 @@ no-docstring-rgx = "^(test_|_)"
 
 [tool.pysayme]
 roots = ["src", "tests"]
+strict-roots = true
+strict-reasons = true
 behaviour = true
 
 [tool.pysayme.allow]
