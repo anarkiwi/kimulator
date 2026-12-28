@@ -59,3 +59,13 @@ jobs:
         run: |
           pip install dist/*.whl
           python -c "from kimulator.sim import Kim; Kim()"
+
+  ci:
+    if: always()
+    needs: [lint, test, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
