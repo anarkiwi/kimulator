@@ -12,19 +12,22 @@ from typing import NamedTuple
 
 from jennings.devices.mpu6502 import MPU
 from jennings.memory import ObservableMemory
+from retrochipmap import kim1, labels
 
 from .iec import ALL, CLK, DATA, Bus, Drive
 
-GETCH, OUTCH, CRLF, PRTBYT, START = 0x1E5A, 0x1EA0, 0x1E2F, 0x1E3B, 0x1C4F
-SAD, SBD = 0x1740, 0x1742
+_MONITOR = {name: at for name, (at, _) in labels("kim1", "monitor").items()}
+GETCH, OUTCH, CRLF, PRTBYT, START, NMI_ENTRY, RST_ENTRY = (
+    _MONITOR[name] for name in "GETCH OUTCH CRLF PRTBYT START NMIT RST".split()
+)
+SAD, SBD = kim1.SYSTEM_PAD, kim1.SYSTEM_PBD
 SENTINEL = 0xFFF0
-IO = range(0x1700, 0x1740)
-ROM = range(0x1800, 0x2000)
+IO = range(kim1.USER_PAD, kim1.SYSTEM_PAD)
+ROM = range(kim1.MONITOR_BASE, kim1.MONITOR_END)
 CHAR_CYCLES = 8300
 ACCESS_CYCLE = 3
 CYCLES, INPUT, MONITOR, RETURN, ROM_CALL = "cycles", "input", "monitor", "return", "rom"
 NMI, RESET = "nmi", "reset"
-NMI_ENTRY, RST_ENTRY = 0x1C1C, 0x1C22
 INTERRUPT_CYCLES = 7
 FLAG_B, FLAG_U, FLAG_I = 0x10, 0x20, 0x04
 

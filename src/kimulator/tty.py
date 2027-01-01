@@ -11,8 +11,10 @@ import math
 
 from jennings.devices.mpu6502 import MPU
 from jennings.memory import ObservableMemory
+from retrochipmap import kim1
 
-SAD, SBD, START = 0x1740, 0x1742, 0x1C4F
+from .sim import SAD, SBD, START  # pylint: disable=unused-import  # START is exported
+
 ACCESS = 3  # absolute mode I/O lands on the last of the instruction's 4 cycles
 
 
@@ -149,7 +151,7 @@ class Board:
         period,
         stop=1,
         echo=True,
-        ram=((0x0000, 0x13FF), (0x1780, 0x17FF)),
+        ram=((0x0000, 0x13FF), (kim1.RRIOT_RAM_BASE, kim1.RRIOT_RAM_END - 1)),
         gap=lambda: 0,
     ):
         self.tty = Tty(period, stop, echo, gap)
